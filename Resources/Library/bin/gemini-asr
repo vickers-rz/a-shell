@@ -2,8 +2,9 @@
 """Gemini audio/video ASR for the bundled Python in a-Shell on iOS.
 
 This command uses Python's standard library plus a-Shell's bundled curl. Local
-media is uploaded with the Gemini Files API; public YouTube URLs are passed
-directly to generateContent; other HTTP(S) URLs are downloaded and uploaded.
+media is uploaded with the Gemini Files API; URL audio is downloaded as WebM
+and remuxed losslessly into OGG; public YouTube URLs can also be passed directly
+to generateContent; other HTTP(S) URLs are downloaded and uploaded.
 Gemini supplies transcript text only.  No timestamps are requested or emitted.
 """
 
@@ -34,6 +35,7 @@ CONFIG_DIR = Path(os.environ.get(
     str(Path.home() / "Library" / "Application Support" / "GeminiASR"),
 ))
 KEY_FILE = CONFIG_DIR / "api-key"
+YTDLP_COOKIE_FILE = CONFIG_DIR / "youtube-cookies.txt"
 DEFAULT_OUTPUT_ROOT = Path(os.environ.get(
     "GEMINI_ASR_OUTPUT_DIR",
     str(Path.home() / "Documents" / "Gemini-ASR"),
@@ -370,8 +372,15 @@ def download_url(url: str, work_dir: Path, timeout: int) -> Tuple[Path, str]:
     return target, content_type
 
 
+def find_yt_dlp() -> Optional[str]:
+    configured = os.environ.get("GEMINI_ASR_YTDLP", "").strip()
+    if configured:
+        return configured
+    return shutil.which("yt-dlp-nightly") or shutil.which("yt-dlp")
+
+
 def external_tools_available() -> bool:
-    return bool(shutil.which("yt-dlp") and shutil.which("ffmpeg"))
+    return bool(find_yt_dlp() and shutil.which("ffmpeg"))
 
 
 def run_external(command: Iterable[str], label: str, timeout: int) -> None:
@@ -387,23 +396,34 @@ def run_external(command: Iterable[str], label: str, timeout: int) -> None:
 
 
 def acquire_url_audio(url: str, work_dir: Path, timeout: int) -> Path:
-    """Use the user's working a-Shell yt-dlp/ffmpeg toolchain."""
+    """Download WebM audio and remux it into OGG without re-encoding."""
     work_dir.mkdir(parents=True, exist_ok=True)
     normalized = work_dir / "gemini-audio.ogg"
     if normalized.is_file() and normalized.stat().st_size > 0:
         log("复用已存在的 OGG/Opus: %s" % normalized)
         return normalized
     template = work_dir / "source-audio.%(ext)s"
+    yt_dlp = find_yt_dlp()
+    if not yt_dlp:
+        raise GeminiError("未找到 yt-dlp-nightly 或 yt-dlp")
+    yt_dlp_command = [
+        yt_dlp,
+        "--no-playlist",
+        "--js-runtimes",
+        "quickjs:qjs",
+        "--remote-components",
+        "ejs:github",
+        "-f",
+        "bestaudio[ext=webm]/bestaudio",
+        "-o",
+        str(template),
+    ]
+    if YTDLP_COOKIE_FILE.is_file():
+        yt_dlp_command.extend(["--cookies", str(YTDLP_COOKIE_FILE)])
+        log("yt-dlp 使用 iPhone 私有配置中的 YouTube Cookie。")
+    yt_dlp_command.append(url)
     run_external(
-        [
-            shutil.which("yt-dlp") or "yt-dlp",
-            "--no-playlist",
-            "-f",
-            "bestaudio[ext=webm]/bestaudio",
-            "-o",
-            str(template),
-            url,
-        ],
+        yt_dlp_command,
         "yt-dlp 正在下载最佳音频…",
         timeout,
     )
@@ -426,21 +446,17 @@ def acquire_url_audio(url: str, work_dir: Path, timeout: int) -> Path:
             "-map",
             "0:a:0",
             "-vn",
-            "-ac",
-            "1",
-            "-ar",
-            "16000",
             "-c:a",
-            "libopus",
-            "-b:a",
-            "48k",
+            "copy",
+            "-f",
+            "ogg",
             str(normalized),
         ],
-        "ffmpeg 正在转换为 16 kHz 单声道 OGG/Opus…",
+        "ffmpeg 正在将 WebM 音轨原样封装为 OGG（-c:a copy）…",
         timeout,
     )
     if not normalized.is_file() or normalized.stat().st_size == 0:
-        raise GeminiError("ffmpeg 没有生成有效的 OGG/Opus 文件")
+        raise GeminiError("ffmpeg 没有生成有效的原样封装 OGG 文件")
     return normalized
 
 
@@ -520,7 +536,7 @@ def transcribe(args: argparse.Namespace) -> int:
         else:
             if is_url:
                 if external_tools_available():
-                    source_kind = "yt-dlp-ffmpeg-ogg-opus"
+                    source_kind = "yt-dlp-webm-ffmpeg-copy-ogg-files-api"
                     path = acquire_url_audio(source, job_dir / "work", args.timeout)
                     detected_mime = "audio/ogg"
                 elif is_youtube_url(source):
@@ -580,9 +596,10 @@ def command_doctor(args: argparse.Namespace) -> int:
     print("输出目录: %s" % DEFAULT_OUTPUT_ROOT)
     print("curl: %s" % (shutil.which("curl") or "未找到（Gemini HTTPS 必需）"))
     print("本地媒体: Gemini Files API（流式上传）")
-    print("yt-dlp: %s" % (shutil.which("yt-dlp") or "未找到"))
+    print("yt-dlp: %s" % (find_yt_dlp() or "未找到"))
+    print("YouTube Cookie: %s" % ("已配置" if YTDLP_COOKIE_FILE.is_file() else "未配置"))
     print("ffmpeg: %s" % (shutil.which("ffmpeg") or "未找到"))
-    print("链接默认路径: yt-dlp -> ffmpeg OGG/Opus -> Gemini Files API")
+    print("链接默认路径: yt-dlp WebM -> ffmpeg -c:a copy OGG -> Gemini Files API")
     print("YouTube 快速路径: --direct-url（Preview）")
     print("无外部工具时: YouTube 直接提交；其他 URL 仅尝试媒体直链")
     if key and args.online:

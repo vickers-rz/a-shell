@@ -114,6 +114,11 @@ public func jsc(argc: Int32, argv: UnsafeMutablePointer<UnsafeMutablePointer<Int
     return 0
 }
 
+@_cdecl("qjs_internal")
+public func qjs(argc: Int32, argv: UnsafeMutablePointer<UnsafeMutablePointer<Int8>?>?) -> Int32 {
+    return qjs_core(argc: argc, argv: argv)
+}
+
 @_cdecl("help")
 public func help(argc: Int32, argv: UnsafeMutablePointer<UnsafeMutablePointer<Int8>?>?) -> Int32 {
     if let delegate = currentDelegate {
@@ -2073,5 +2078,4 @@ public func executeCommandAndWait(command: String) {
     ios_waitpid(pid)
     ios_releaseThreadId(pid)
 }
-
 

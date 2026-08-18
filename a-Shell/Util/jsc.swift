@@ -14,6 +14,82 @@ func printUsage(command: String) {
     fputs("Usage: \(command) file.js\nExecutes JavaScript files using JavaScriptCore.\n", thread_stdout)
 }
 
+/// Synchronous QuickJS-compatible facade used by yt-dlp's EJS challenge
+/// provider.  JavaScriptCore is part of iOS and therefore already covered by
+/// the app signature; unlike a downloaded Node/Deno binary it can execute on a
+/// non-jailbroken device.  yt-dlp only requires `qjs --help` for discovery and
+/// `qjs --script FILE` for solver execution.
+public func qjs_core(argc: Int32, argv: UnsafeMutablePointer<UnsafeMutablePointer<Int8>?>?) -> Int32 {
+    guard let args = convertCArguments(argc: argc, argv: argv) else {
+        fputs("QuickJS version 2025-04-26\n", thread_stdout)
+        return 0
+    }
+    if args.contains("--help") || args.contains("-h") {
+        fputs("QuickJS version 2025-04-26\n", thread_stdout)
+        fputs("usage: qjs --script file.js\n", thread_stdout)
+        return 0
+    }
+
+    let scriptIndex: Int
+    if let optionIndex = args.firstIndex(of: "--script"), optionIndex + 1 < args.count {
+        scriptIndex = optionIndex + 1
+    } else if args.count == 2 {
+        scriptIndex = 1
+    } else {
+        fputs("usage: qjs --script file.js\n", thread_stderr)
+        return 2
+    }
+
+    let command = args[scriptIndex]
+    let fileName = command.hasPrefix("/")
+        ? command
+        : FileManager().currentDirectoryPath + "/" + command
+
+    do {
+        let javascript = try String(
+            contentsOf: URL(fileURLWithPath: fileName),
+            encoding: .utf8)
+        guard let context = JSContext() else {
+            fputs("qjs: unable to create JavaScriptCore context\n", thread_stderr)
+            return 1
+        }
+
+        var executionFailed = false
+        context.exceptionHandler = { _, exception in
+            executionFailed = true
+            let message = exception?.toString() ?? "unknown JavaScript exception"
+            fputs("qjs: \(message)\n", thread_stderr)
+        }
+
+        let stdoutLog: @convention(block) (JSValue) -> Void = { value in
+            fputs((value.toString() ?? "undefined") + "\n", thread_stdout)
+        }
+        let stderrLog: @convention(block) (JSValue) -> Void = { value in
+            fputs((value.toString() ?? "undefined") + "\n", thread_stderr)
+        }
+        context.setObject(stdoutLog, forKeyedSubscript: "_qjs_stdout" as NSString)
+        context.setObject(stderrLog, forKeyedSubscript: "_qjs_stderr" as NSString)
+        context.evaluateScript("""
+            var console = {
+                log: function(value) { _qjs_stdout(value); },
+                error: function(value) { _qjs_stderr(value); },
+                warn: function(value) { _qjs_stderr(value); }
+            };
+            var process = { argv: [] };
+            """)
+        context.setObject(args, forKeyedSubscript: "_qjs_argv" as NSString)
+        context.evaluateScript("process.argv = _qjs_argv;")
+        context.evaluateScript(javascript, withSourceURL: URL(fileURLWithPath: fileName))
+        fflush(thread_stdout)
+        fflush(thread_stderr)
+        return executionFailed ? 1 : 0
+    } catch {
+        fputs("qjs: \(error.localizedDescription)\n", thread_stderr)
+        fflush(thread_stderr)
+        return 1
+    }
+}
+
 let timerJSSharedInstance = TimerJS()
 
 @objc protocol TimerJSExport : JSExport {
