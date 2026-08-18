@@ -99,6 +99,8 @@ private final class AShellSSHExecHandler: ChannelInboundHandler {
     typealias InboundIn = SSHChannelData
 
     private var commandStarted = false
+    private var stdinClosed = false
+    private let stdinPipe = Pipe()
 
     func handlerAdded(context: ChannelHandlerContext) {
         context.channel.setOption(
@@ -124,8 +126,12 @@ private final class AShellSSHExecHandler: ChannelInboundHandler {
 
             AShellSSHCommandExecutor.shared.execute(
                 command: request.command,
+                stdinPipe: stdinPipe,
                 on: context.channel
             )
+
+        case ChannelEvent.inputClosed:
+            closeStdin()
 
         default:
             context.fireUserInboundEventTriggered(event)
@@ -133,10 +139,31 @@ private final class AShellSSHExecHandler: ChannelInboundHandler {
     }
 
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
-        // The first MVP intentionally does not support interactive stdin.
-        // `ssh host 'command'` remains fully usable for commands that do not
-        // require input. ShellRequest/PTY support comes in the next stage.
-        _ = unwrapInboundIn(data)
+        let channelData = unwrapInboundIn(data)
+        guard !stdinClosed, channelData.type == .channel else { return }
+
+        switch channelData.data {
+        case .byteBuffer(var buffer):
+            guard let bytes = buffer.readBytes(length: buffer.readableBytes), !bytes.isEmpty else {
+                return
+            }
+            stdinPipe.fileHandleForWriting.write(Data(bytes))
+        case .fileRegion:
+            // SSH child-channel inbound data is decoded into ByteBuffer by
+            // NIOSSH. Keep this branch explicit in case that invariant changes.
+            context.fireErrorCaught(AShellSSHServerError.unsupportedChannelType)
+        }
+    }
+
+    func channelInactive(context: ChannelHandlerContext) {
+        closeStdin()
+        context.fireChannelInactive()
+    }
+
+    private func closeStdin() {
+        guard !stdinClosed else { return }
+        stdinClosed = true
+        try? stdinPipe.fileHandleForWriting.close()
     }
 }
 
@@ -148,24 +175,24 @@ private final class AShellSSHCommandExecutor {
         qos: .userInitiated
     )
     private let sessionIdentifier = strdup("ssh-server")!
-    private let endOfTransmission: UInt8 = 0x04
-
     private init() {}
 
     deinit {
         free(sessionIdentifier)
     }
 
-    func execute(command: String, on channel: Channel) {
+    func execute(command: String, stdinPipe: Pipe, on channel: Channel) {
         commandQueue.async { [self] in
-            self.executeSynchronously(command: command, on: channel)
+            self.executeSynchronously(command: command, stdinPipe: stdinPipe, on: channel)
         }
     }
 
-    private func executeSynchronously(command: String, on channel: Channel) {
-        let stdinPipe = Pipe()
+    private func executeSynchronously(command: String, stdinPipe: Pipe, on channel: Channel) {
         let stdoutPipe = Pipe()
         let stderrPipe = Pipe()
+        let scpProtocolCommand = isSCPProtocolCommand(command)
+        let commandToExecute = scpProtocolCommand ? quietSCPCommand(command) : command
+        let mirrorCommandOutput = !scpProtocolCommand
 
         mirrorToActiveTerminal("\n[ssh] $ \(command)\n")
 
@@ -193,6 +220,7 @@ private final class AShellSSHCommandExecutor {
                 from: handle,
                 to: channel,
                 stderr: false,
+                mirror: mirrorCommandOutput,
                 finished: stdoutFinished
             )
         }
@@ -203,6 +231,7 @@ private final class AShellSSHCommandExecutor {
                 from: handle,
                 to: channel,
                 stderr: true,
+                mirror: mirrorCommandOutput,
                 finished: stderrFinished
             )
         }
@@ -218,7 +247,7 @@ private final class AShellSSHCommandExecutor {
 
         var status: Int32 = 255
         let pid = ios_fork()
-        status = ios_system(command)
+        status = ios_system(commandToExecute)
         fflush(stdoutFile)
         fflush(stderrFile)
         ios_waitpid(pid)
@@ -228,10 +257,14 @@ private final class AShellSSHCommandExecutor {
             status = ios_getCommandStatus()
         }
 
-        // Use the same EOT mechanism already used elsewhere in a-Shell to tell
-        // asynchronous pipe readers that all command output has been flushed.
-        stdoutPipe.fileHandleForWriting.write(Data([endOfTransmission]))
-        stderrPipe.fileHandleForWriting.write(Data([endOfTransmission]))
+        // Close the Foundation-owned write ends after the duplicated stdio
+        // descriptors have been flushed and closed. Readers then receive a
+        // real EOF. A sentinel byte is not safe here because SCP output is
+        // arbitrary binary data and may legitimately contain any byte value.
+        fclose(stdoutFile)
+        fclose(stderrFile)
+        try? stdoutPipe.fileHandleForWriting.close()
+        try? stderrPipe.fileHandleForWriting.close()
 
         _ = stdoutFinished.wait(timeout: .now() + 2)
         _ = stderrFinished.wait(timeout: .now() + 2)
@@ -240,8 +273,6 @@ private final class AShellSSHCommandExecutor {
         stderrPipe.fileHandleForReading.readabilityHandler = nil
 
         fclose(stdinFile)
-        fclose(stdoutFile)
-        fclose(stderrFile)
 
         try? stdinPipe.fileHandleForReading.close()
         try? stdinPipe.fileHandleForWriting.close()
@@ -257,21 +288,39 @@ private final class AShellSSHCommandExecutor {
         from handle: FileHandle,
         to channel: Channel,
         stderr: Bool,
+        mirror: Bool,
         finished: DispatchSemaphore
     ) {
         let data = handle.availableData
-        guard !data.isEmpty else { return }
-
-        if let eotIndex = data.firstIndex(of: endOfTransmission) {
-            let payload = data.prefix(upTo: eotIndex)
-            if !payload.isEmpty {
-                send(Data(payload), to: channel, stderr: stderr)
-            }
+        if data.isEmpty {
+            handle.readabilityHandler = nil
             finished.signal()
             return
         }
 
-        send(data, to: channel, stderr: stderr)
+        send(data, to: channel, stderr: stderr, mirror: mirror)
+    }
+
+    private func isSCPProtocolCommand(_ command: String) -> Bool {
+        let arguments = command.split(whereSeparator: { $0.isWhitespace })
+        guard arguments.first.map(String.init) == "scp" else { return false }
+
+        // OpenSSH's legacy SCP protocol runs the remote command in source
+        // (-f) or sink (-t) mode. Its stdout/stderr are protocol channels and
+        // can contain arbitrary file bytes, so they must never be decoded as
+        // text and mirrored into the visible terminal.
+        return arguments.dropFirst().contains { argument in
+            argument.hasPrefix("-") && (argument.contains("f") || argument.contains("t"))
+        }
+    }
+
+    private func quietSCPCommand(_ command: String) -> String {
+        guard command.hasPrefix("scp") else { return command }
+
+        // a-Shell's bundled scp prints its transfer meter to stdout even in
+        // remote protocol mode. That text becomes part of downloaded files.
+        // Force quiet mode without reparsing/requoting the user's path.
+        return "scp -q" + command.dropFirst(3)
     }
 
     private func send(_ data: Data, to channel: Channel, stderr: Bool, mirror: Bool = true) {

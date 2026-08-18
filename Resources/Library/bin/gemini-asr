@@ -1,0 +1,644 @@
+#!/usr/bin/env python3
+"""Gemini audio/video ASR for the bundled Python in a-Shell on iOS.
+
+This command uses Python's standard library plus a-Shell's bundled curl. Local
+media is uploaded with the Gemini Files API; public YouTube URLs are passed
+directly to generateContent; other HTTP(S) URLs are downloaded and uploaded.
+Gemini supplies transcript text only.  No timestamps are requested or emitted.
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import getpass
+import hashlib
+import json
+import mimetypes
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.parse
+from pathlib import Path
+from typing import Any, Dict, Iterable, Optional, Tuple
+
+
+API_ROOT = "https://generativelanguage.googleapis.com"
+DEFAULT_MODEL = "gemini-3.6-flash"
+CONFIG_DIR = Path(os.environ.get(
+    "GEMINI_ASR_CONFIG_DIR",
+    str(Path.home() / "Library" / "Application Support" / "GeminiASR"),
+))
+KEY_FILE = CONFIG_DIR / "api-key"
+DEFAULT_OUTPUT_ROOT = Path(os.environ.get(
+    "GEMINI_ASR_OUTPUT_DIR",
+    str(Path.home() / "Documents" / "Gemini-ASR"),
+))
+YOUTUBE_HOSTS = {"youtube.com", "www.youtube.com", "m.youtube.com", "youtu.be", "music.youtube.com"}
+
+PROMPT = """
+仅将输入媒体中的实际语音转写为连续、完整的简体中文全文。
+所有中文内容必须使用中国大陆规范简体字；听到其他语言时保留其原语言文字。
+忽略画面、烧录字幕、标题、缩略图、简介、章节、音乐和其他视觉信息。
+不要总结、不要分析、不要添加时间戳、不要标注说话人、不要说明处理过程。
+不要根据画面或常识补写没有听到的内容；保留重复、过渡句、广告口播和结尾。
+只输出转写正文。
+""".strip()
+
+
+class GeminiError(RuntimeError):
+    pass
+
+
+def log(message: str) -> None:
+    print(message, file=sys.stderr, flush=True)
+
+
+def safe_name(value: str) -> str:
+    value = re.sub(r"[\\/:*?\"<>|\x00-\x1f]+", "-", value).strip(" .-")
+    return (value or "gemini-asr")[:100]
+
+
+def now_iso() -> str:
+    return dt.datetime.now(dt.timezone.utc).astimezone().isoformat(timespec="seconds")
+
+
+def is_youtube_url(value: str) -> bool:
+    try:
+        host = (urllib.parse.urlparse(value).hostname or "").lower()
+    except ValueError:
+        return False
+    return host in YOUTUBE_HOSTS or host.endswith(".youtube.com")
+
+
+def url_identity(value: str) -> str:
+    parsed = urllib.parse.urlparse(value)
+    query = urllib.parse.parse_qs(parsed.query)
+    identity = (query.get("v") or [""])[0]
+    if not identity:
+        identity = Path(parsed.path).name or parsed.hostname or "url"
+    return safe_name(identity)
+
+
+def load_api_key() -> str:
+    value = os.environ.get("GEMINI_API_KEY", "").strip()
+    if value:
+        return value
+    try:
+        return KEY_FILE.read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
+
+
+def save_api_key(value: str) -> None:
+    value = value.strip()
+    if not value:
+        raise GeminiError("API Key 不能为空")
+    CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+    temporary = KEY_FILE.with_suffix(".tmp")
+    fd = os.open(str(temporary), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as stream:
+        stream.write(value + "\n")
+    os.replace(str(temporary), str(KEY_FILE))
+    os.chmod(str(KEY_FILE), 0o600)
+
+
+def require_api_key() -> str:
+    key = load_api_key()
+    if key:
+        return key
+    if not sys.stdin.isatty():
+        raise GeminiError("未配置 Gemini API Key；请先在 iPhone a-Shell 中运行 gemini-asr setup")
+    log("尚未配置 Gemini API Key。")
+    key = getpass.getpass("Gemini API Key（输入不会显示）: ").strip()
+    save_api_key(key)
+    log("API Key 已保存到 a-Shell 私有 Library 目录（权限 0600）。")
+    return key
+
+
+def decode_json(data: bytes, label: str) -> Dict[str, Any]:
+    try:
+        value = json.loads(data.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise GeminiError("%s 返回了无法解析的响应: %s" % (label, exc))
+    if not isinstance(value, dict):
+        raise GeminiError("%s 返回了非对象 JSON" % label)
+    error = value.get("error")
+    if isinstance(error, dict):
+        message = error.get("message") or json.dumps(error, ensure_ascii=False)
+        raise GeminiError("%s: %s" % (label, message))
+    return value
+
+
+def curl_request(
+    method: str,
+    url: str,
+    headers: Dict[str, str],
+    timeout: int,
+    payload: Optional[bytes] = None,
+    upload_path: Optional[Path] = None,
+    output_path: Optional[Path] = None,
+    follow_redirects: bool = False,
+) -> Tuple[int, bytes, Dict[str, str]]:
+    curl = shutil.which("curl") or "curl"
+    with tempfile.TemporaryDirectory(prefix="gemini-asr-curl-") as temporary:
+        temp_dir = Path(temporary)
+        header_path = temp_dir / "headers.txt"
+        response_path = output_path or (temp_dir / "response.bin")
+        command = [
+            curl,
+            "--silent",
+            "--show-error",
+            "--request",
+            method,
+            "--max-time",
+            str(timeout),
+            "--dump-header",
+            str(header_path),
+            "--output",
+            str(response_path),
+            "--write-out",
+            "%{http_code}",
+        ]
+        if follow_redirects:
+            command.append("--location")
+        for name, value in headers.items():
+            command.extend(["--header", "%s: %s" % (name, value)])
+        if payload is not None:
+            request_path = temp_dir / "request.bin"
+            request_path.write_bytes(payload)
+            command.extend(["--data-binary", "@" + str(request_path)])
+        if upload_path is not None:
+            command.extend(["--data-binary", "@" + str(upload_path)])
+        command.append(url)
+        try:
+            completed = subprocess.run(
+                command,
+                check=False,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                timeout=timeout + 10,
+            )
+        except subprocess.TimeoutExpired:
+            raise GeminiError("curl 网络请求超时")
+        except OSError as exc:
+            raise GeminiError("无法启动 curl: %s" % exc)
+        status_text = completed.stdout.decode("ascii", "replace").strip()
+        try:
+            status = int(status_text[-3:])
+        except ValueError:
+            status = 0
+        if completed.returncode != 0:
+            message = completed.stderr.decode("utf-8", "replace").strip()
+            raise GeminiError("curl 网络请求失败: %s" % (message or completed.returncode))
+
+        response_headers: Dict[str, str] = {}
+        try:
+            for raw_line in header_path.read_text(encoding="iso-8859-1").splitlines():
+                if raw_line.startswith("HTTP/"):
+                    response_headers = {}
+                elif ":" in raw_line:
+                    name, value = raw_line.split(":", 1)
+                    response_headers[name.strip().lower()] = value.strip()
+        except OSError:
+            pass
+        body = b"" if output_path is not None else response_path.read_bytes()
+        return status, body, response_headers
+
+
+def request_json(
+    method: str,
+    url: str,
+    api_key: str,
+    payload: Optional[Dict[str, Any]] = None,
+    timeout: int = 180,
+) -> Tuple[Dict[str, Any], Any]:
+    body = None if payload is None else json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    headers = {"x-goog-api-key": api_key, "Accept": "application/json"}
+    if body is not None:
+        headers["Content-Type"] = "application/json; charset=utf-8"
+    status, response_body, response_headers = curl_request(
+        method, url, headers, timeout, payload=body)
+    if status < 200 or status >= 300:
+        try:
+            decoded = json.loads(response_body.decode("utf-8"))
+            message = decoded.get("error", {}).get("message", response_body.decode("utf-8", "replace"))
+        except Exception:
+            message = response_body.decode("utf-8", "replace")[:1000]
+        raise GeminiError("Gemini HTTP %d: %s" % (status, message))
+    return decode_json(response_body, url), response_headers
+
+
+def upload_media(path: Path, mime_type: str, api_key: str, timeout: int) -> Dict[str, Any]:
+    size = path.stat().st_size
+    start_payload = {"file": {"display_name": path.name}}
+    start_body = json.dumps(start_payload, ensure_ascii=False).encode("utf-8")
+    start_status, start_response, start_headers = curl_request(
+        "POST",
+        API_ROOT + "/upload/v1beta/files",
+        {
+            "x-goog-api-key": api_key,
+            "X-Goog-Upload-Protocol": "resumable",
+            "X-Goog-Upload-Command": "start",
+            "X-Goog-Upload-Header-Content-Length": str(size),
+            "X-Goog-Upload-Header-Content-Type": mime_type,
+            "Content-Type": "application/json; charset=utf-8",
+        },
+        timeout,
+        payload=start_body,
+    )
+    if start_status < 200 or start_status >= 300:
+        raise GeminiError("启动 Gemini 上传失败 (HTTP %d): %s" % (
+            start_status, start_response.decode("utf-8", "replace")[:1000]))
+    upload_url = start_headers.get("x-goog-upload-url", "")
+    if not upload_url:
+        raise GeminiError("Gemini 未返回可恢复上传 URL")
+    upload_status, response_body, _ = curl_request(
+        "POST",
+        upload_url,
+        {
+            "Content-Length": str(size),
+            "Content-Type": mime_type,
+            "X-Goog-Upload-Offset": "0",
+            "X-Goog-Upload-Command": "upload, finalize",
+        },
+        timeout,
+        upload_path=path,
+    )
+    if upload_status < 200 or upload_status >= 300:
+        raise GeminiError("上传媒体失败 (HTTP %d): %s" % (
+            upload_status, response_body.decode("utf-8", "replace")[:1000]))
+    log("上传完成: %0.1f MiB" % (size / 1048576))
+    return decode_json(response_body, "Gemini 文件上传")
+
+
+def wait_until_active(file_info: Dict[str, Any], api_key: str, timeout: int) -> Dict[str, Any]:
+    file_value = file_info.get("file") if isinstance(file_info.get("file"), dict) else file_info
+    deadline = time.monotonic() + timeout
+    while True:
+        state_value = file_value.get("state", "")
+        if isinstance(state_value, dict):
+            state = str(state_value.get("name", ""))
+        else:
+            state = str(state_value)
+        state = state.upper()
+        if state.endswith("ACTIVE") or not state:
+            return file_value
+        if state.endswith("FAILED"):
+            raise GeminiError("Gemini 文件处理失败")
+        if time.monotonic() >= deadline:
+            raise GeminiError("等待 Gemini 文件处理超时")
+        log("Gemini 正在处理媒体 (%s)…" % state)
+        time.sleep(2)
+        name = str(file_value.get("name", ""))
+        if not name:
+            raise GeminiError("Gemini 文件响应缺少 name")
+        file_value, _ = request_json("GET", API_ROOT + "/v1beta/" + name, api_key, timeout=30)
+
+
+def delete_remote_file(name: str, api_key: str) -> None:
+    if not name:
+        return
+    try:
+        request_json("DELETE", API_ROOT + "/v1beta/" + name, api_key, timeout=30)
+    except Exception as exc:
+        log("警告：Gemini 临时文件清理失败: %s" % exc)
+
+
+def generate(parts: Iterable[Dict[str, Any]], model: str, api_key: str, timeout: int) -> Dict[str, Any]:
+    payload = {
+        "contents": [{"role": "user", "parts": list(parts)}],
+        "generationConfig": {"temperature": 0.0, "maxOutputTokens": 60000},
+    }
+    encoded_model = urllib.parse.quote(model.removeprefix("models/"), safe="-._")
+    response, _ = request_json(
+        "POST",
+        API_ROOT + "/v1beta/models/" + encoded_model + ":generateContent",
+        api_key,
+        payload,
+        timeout,
+    )
+    return response
+
+
+def extract_text(response: Dict[str, Any]) -> str:
+    texts = []
+    for candidate in response.get("candidates", []):
+        if not isinstance(candidate, dict):
+            continue
+        content = candidate.get("content", {})
+        for part in content.get("parts", []) if isinstance(content, dict) else []:
+            text = part.get("text") if isinstance(part, dict) else None
+            if isinstance(text, str) and text.strip():
+                texts.append(text.strip())
+    result = "\n".join(texts).strip()
+    if not result:
+        finish = response.get("promptFeedback") or response.get("candidates") or "empty response"
+        raise GeminiError("Gemini 未返回转写正文: %s" % json.dumps(finish, ensure_ascii=False)[:1000])
+    return result
+
+
+def guess_mime(path: Path, override: Optional[str] = None) -> str:
+    if override:
+        return override
+    value = mimetypes.guess_type(path.name)[0]
+    if value:
+        return value
+    return "application/octet-stream"
+
+
+def download_url(url: str, work_dir: Path, timeout: int) -> Tuple[Path, str]:
+    work_dir.mkdir(parents=True, exist_ok=True)
+    name = Path(urllib.parse.urlparse(url).path).name
+    suffix = Path(name).suffix or ".media"
+    target = work_dir / ("downloaded-media" + suffix[:12])
+    status, _, headers = curl_request(
+        "GET",
+        url,
+        {"User-Agent": "a-Shell Gemini ASR/1.0"},
+        timeout,
+        output_path=target,
+        follow_redirects=True,
+    )
+    if status < 200 or status >= 300:
+        raise GeminiError("下载媒体直链失败 (HTTP %d)" % status)
+    content_type = headers.get("content-type", "application/octet-stream").split(";", 1)[0]
+    return target, content_type
+
+
+def external_tools_available() -> bool:
+    return bool(shutil.which("yt-dlp") and shutil.which("ffmpeg"))
+
+
+def run_external(command: Iterable[str], label: str, timeout: int) -> None:
+    log(label)
+    try:
+        completed = subprocess.run(list(command), check=False, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        raise GeminiError("%s超时" % label)
+    except OSError as exc:
+        raise GeminiError("无法启动%s: %s" % (label, exc))
+    if completed.returncode != 0:
+        raise GeminiError("%s失败，退出状态 %d" % (label, completed.returncode))
+
+
+def acquire_url_audio(url: str, work_dir: Path, timeout: int) -> Path:
+    """Use the user's working a-Shell yt-dlp/ffmpeg toolchain."""
+    work_dir.mkdir(parents=True, exist_ok=True)
+    normalized = work_dir / "gemini-audio.ogg"
+    if normalized.is_file() and normalized.stat().st_size > 0:
+        log("复用已存在的 OGG/Opus: %s" % normalized)
+        return normalized
+    template = work_dir / "source-audio.%(ext)s"
+    run_external(
+        [
+            shutil.which("yt-dlp") or "yt-dlp",
+            "--no-playlist",
+            "-f",
+            "bestaudio[ext=webm]/bestaudio",
+            "-o",
+            str(template),
+            url,
+        ],
+        "yt-dlp 正在下载最佳音频…",
+        timeout,
+    )
+    candidates = [
+        item for item in sorted(work_dir.glob("source-audio.*"))
+        if item.is_file() and item.stat().st_size > 0
+    ]
+    if not candidates:
+        raise GeminiError("yt-dlp 没有生成音频文件")
+    source_audio = candidates[0]
+    run_external(
+        [
+            shutil.which("ffmpeg") or "ffmpeg",
+            "-hide_banner",
+            "-loglevel",
+            "warning",
+            "-y",
+            "-i",
+            str(source_audio),
+            "-map",
+            "0:a:0",
+            "-vn",
+            "-ac",
+            "1",
+            "-ar",
+            "16000",
+            "-c:a",
+            "libopus",
+            "-b:a",
+            "48k",
+            str(normalized),
+        ],
+        "ffmpeg 正在转换为 16 kHz 单声道 OGG/Opus…",
+        timeout,
+    )
+    if not normalized.is_file() or normalized.stat().st_size == 0:
+        raise GeminiError("ffmpeg 没有生成有效的 OGG/Opus 文件")
+    return normalized
+
+
+def default_job_dir(source: str, output: Optional[Path]) -> Path:
+    if output:
+        return output.expanduser().resolve()
+    if urllib.parse.urlparse(source).scheme in {"http", "https"}:
+        identity = url_identity(source)
+    else:
+        identity = safe_name(Path(source).stem)
+    timestamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
+    return (DEFAULT_OUTPUT_ROOT / (identity + "-" + timestamp)).resolve()
+
+
+def write_artifacts(
+    job_dir: Path,
+    source: str,
+    source_kind: str,
+    model: str,
+    text: str,
+    response: Dict[str, Any],
+    started: float,
+) -> None:
+    job_dir.mkdir(parents=True, exist_ok=True)
+    (job_dir / "transcript.txt").write_text(text.rstrip() + "\n", encoding="utf-8")
+    markdown = "\n".join([
+        "# Gemini ASR Transcript", "", "## Metadata", "",
+        "- Source: `%s`" % source.replace("`", "\\`"),
+        "- Input: `%s`" % source_kind,
+        "- Model: `%s`" % model,
+        "- Timestamps: `not requested`", "", "## Transcript", "", text.rstrip(), "",
+    ])
+    (job_dir / "transcript.md").write_text(markdown, encoding="utf-8")
+    raw_path = job_dir / "gemini-response.json"
+    raw_path.write_text(json.dumps(response, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    metadata = {
+        "kind": "gemini-text-only-asr",
+        "status": "completed",
+        "created_at": now_iso(),
+        "source": source,
+        "source_kind": source_kind,
+        "model": model,
+        "timestamps_requested": False,
+        "characters": len(text),
+        "elapsed_seconds": round(time.monotonic() - started, 3),
+        "response_sha256": hashlib.sha256(raw_path.read_bytes()).hexdigest(),
+        "outputs": {
+            "text": str(job_dir / "transcript.txt"),
+            "markdown": str(job_dir / "transcript.md"),
+            "raw_response": str(raw_path),
+        },
+    }
+    (job_dir / "metadata.json").write_text(
+        json.dumps(metadata, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+
+def transcribe(args: argparse.Namespace) -> int:
+    source = args.source
+    parsed = urllib.parse.urlparse(source)
+    is_url = parsed.scheme in {"http", "https"}
+    if not is_url:
+        path = Path(source).expanduser().resolve()
+        if not path.is_file():
+            raise GeminiError("找不到媒体文件: %s" % path)
+    job_dir = default_job_dir(source, args.output_dir)
+    job_dir.mkdir(parents=True, exist_ok=True)
+    api_key = require_api_key()
+    started = time.monotonic()
+    remote_name = ""
+    try:
+        if is_url and args.direct_url:
+            if not is_youtube_url(source):
+                raise GeminiError("--direct-url 目前只支持公开 YouTube URL")
+            source_kind = "public-youtube-url"
+            log("直接把公开 YouTube URL 提交给 Gemini（仅请求语音正文）。")
+            parts = [{"file_data": {"file_uri": source}}, {"text": PROMPT}]
+        else:
+            if is_url:
+                if external_tools_available():
+                    source_kind = "yt-dlp-ffmpeg-ogg-opus"
+                    path = acquire_url_audio(source, job_dir / "work", args.timeout)
+                    detected_mime = "audio/ogg"
+                elif is_youtube_url(source):
+                    source_kind = "public-youtube-url-fallback"
+                    log("未找到 yt-dlp/ffmpeg；回退为直接提交公开 YouTube URL。")
+                    parts = [{"file_data": {"file_uri": source}}, {"text": PROMPT}]
+                    path = None
+                    detected_mime = ""
+                else:
+                    source_kind = "downloaded-http-media"
+                    log("未找到 yt-dlp/ffmpeg；尝试把 URL 当作媒体直链下载…")
+                    path, detected_mime = download_url(source, job_dir / "work", args.timeout)
+            else:
+                source_kind = "local-media-file"
+                detected_mime = ""
+            if path is not None:
+                mime_type = guess_mime(path, args.mime_type or detected_mime)
+                log("正在上传 %s (%0.1f MiB, %s)…" % (
+                    path.name, path.stat().st_size / 1048576, mime_type))
+                uploaded = upload_media(path, mime_type, api_key, args.timeout)
+                file_value = wait_until_active(uploaded, api_key, args.processing_timeout)
+                remote_name = str(file_value.get("name", ""))
+                uri = str(file_value.get("uri", ""))
+                if not uri:
+                    raise GeminiError("Gemini 文件响应缺少 uri")
+                parts = [
+                    {"file_data": {"mime_type": mime_type, "file_uri": uri}},
+                    {"text": PROMPT},
+                ]
+        log("Gemini 正在生成完整转写；请保持 a-Shell 在前台…")
+        response = generate(parts, args.model, api_key, args.timeout)
+        text = extract_text(response)
+        write_artifacts(job_dir, source, source_kind, args.model, text, response, started)
+        print(text)
+        log("\n完成。Markdown: %s" % (job_dir / "transcript.md"))
+        log("元数据与原始响应: %s" % job_dir)
+        return 0
+    finally:
+        if remote_name and not args.keep_remote_file:
+            delete_remote_file(remote_name, api_key)
+
+
+def command_setup(_: argparse.Namespace) -> int:
+    if not sys.stdin.isatty():
+        raise GeminiError("setup 需要在 iPhone a-Shell 的交互终端中运行")
+    value = getpass.getpass("Gemini API Key（输入不会显示）: ").strip()
+    save_api_key(value)
+    log("已保存；Key 不会写入命令历史或终端转录。")
+    return 0
+
+
+def command_doctor(args: argparse.Namespace) -> int:
+    key = load_api_key()
+    print("Python: %s" % sys.version.split()[0])
+    print("API Key: %s" % ("已配置" if key else "未配置"))
+    print("默认模型: %s" % args.model)
+    print("输出目录: %s" % DEFAULT_OUTPUT_ROOT)
+    print("curl: %s" % (shutil.which("curl") or "未找到（Gemini HTTPS 必需）"))
+    print("本地媒体: Gemini Files API（流式上传）")
+    print("yt-dlp: %s" % (shutil.which("yt-dlp") or "未找到"))
+    print("ffmpeg: %s" % (shutil.which("ffmpeg") or "未找到"))
+    print("链接默认路径: yt-dlp -> ffmpeg OGG/Opus -> Gemini Files API")
+    print("YouTube 快速路径: --direct-url（Preview）")
+    print("无外部工具时: YouTube 直接提交；其他 URL 仅尝试媒体直链")
+    if key and args.online:
+        models, _ = request_json("GET", API_ROOT + "/v1beta/models", key, timeout=30)
+        names = [item.get("name", "") for item in models.get("models", []) if isinstance(item, dict)]
+        expected = "models/" + args.model.removeprefix("models/")
+        print("在线检查: %s" % ("模型可用" if expected in names else "API 可达；默认模型未出现在首屏列表"))
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="gemini-asr",
+        description="在 a-Shell/iPhone 中用 Gemini 转写本地媒体或公开链接（无时间戳）。",
+    )
+    parser.add_argument("--model", default=os.environ.get("GEMINI_ASR_MODEL", DEFAULT_MODEL))
+    subparsers = parser.add_subparsers(dest="command", required=True)
+
+    setup = subparsers.add_parser("setup", help="安全地交互保存 Gemini API Key")
+    setup.set_defaults(func=command_setup)
+
+    transcribe_parser = subparsers.add_parser("transcribe", aliases=["asr"], help="转写本地文件或 URL")
+    transcribe_parser.add_argument("source", help="媒体文件路径、公开 YouTube URL 或媒体直链")
+    transcribe_parser.add_argument("-o", "--output-dir", type=Path)
+    transcribe_parser.add_argument("--mime-type", help="文件扩展名不可靠时手动指定 MIME type")
+    transcribe_parser.add_argument(
+        "--direct-url",
+        action="store_true",
+        help="公开 YouTube URL 直接交给 Gemini，不运行 yt-dlp/ffmpeg",
+    )
+    transcribe_parser.add_argument("--timeout", type=int, default=1200)
+    transcribe_parser.add_argument("--processing-timeout", type=int, default=900)
+    transcribe_parser.add_argument("--keep-remote-file", action="store_true")
+    transcribe_parser.set_defaults(func=transcribe)
+
+    doctor = subparsers.add_parser("doctor", help="检查 iPhone 端配置")
+    doctor.add_argument("--online", action="store_true", help="用已保存 Key 检查 Gemini API")
+    doctor.set_defaults(func=command_doctor)
+    return parser
+
+
+def main(argv: Optional[Iterable[str]] = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(list(argv) if argv is not None else None)
+    try:
+        return int(args.func(args))
+    except KeyboardInterrupt:
+        log("\n已取消。")
+        return 130
+    except GeminiError as exc:
+        log("错误: %s" % exc)
+        return 2
+    except Exception as exc:
+        log("未预期错误: %s: %s" % (type(exc).__name__, exc))
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

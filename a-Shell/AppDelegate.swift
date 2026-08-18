@@ -19,6 +19,8 @@ import NIOSSL // for TLS (https) authentification
 
 let cleanupQueue = DispatchQueue(label: "deleteFiles", qos: .userInteractive) // high priority, but not blocking.
 let localServerQueue = DispatchQueue(label: "localWebServer", qos: .userInteractive) // high priority, but not blocking
+let localServerStartLock = NSLock()
+var localServerStarted = false
 // Need SDK install to be over before starting commands.
 var appDependentPath: String = "" // part of the path that depends on the App location (home, appdir)
 let __known_browsers = ["internalbrowser", "googlechrome", "firefox", "safari", "yandexbrowser", "brave", "opera"]
@@ -27,6 +29,17 @@ var zshmarksActivated = false
 var bashmarksActivated = false
 
 func startLocalWebServer() {
+    // Scene creation and WebKit recovery can both request a start. Registering
+    // the same Kitura listener more than once makes Kitura call exit(), which
+    // traps on an iOS dispatch worker and terminates the entire application.
+    localServerStartLock.lock()
+    guard !localServerStarted else {
+        localServerStartLock.unlock()
+        return
+    }
+    localServerStarted = true
+    localServerStartLock.unlock()
+
     // Last file loaded: /node_modules/@wasmer/wasmfs/lib/index.cjs.js
     localServerApp.get("/*") { request, response, next in
         NSLog("Kitura request received: \(request.matchedPath)")
@@ -78,14 +91,11 @@ func startLocalWebServer() {
     let sslConfig =  SSLConfig(withChainFilePath: Bundle.main.resourcePath! + "/localCertificate.pfx",
                                withPassword: "password",
                                usingSelfSignedCerts: true)
-    if (appVersion != "a-Shell-mini") {
-        Kitura.addHTTPServer(onPort: 8443, with: localServerApp, withSSL: sslConfig)
-    } else {
-        Kitura.addHTTPServer(onPort: 8334, with: localServerApp, withSSL: sslConfig)
-    }
+    Kitura.addHTTPServer(onPort: localWebServerPort, with: localServerApp, withSSL: sslConfig)
     localServerQueue.async{
         NSLog("starting server timestamp")
-        Kitura.run()
+        // A transient bind failure must not terminate the host application.
+        Kitura.run(exitOnFailure: false)
     }
 }
 
@@ -100,6 +110,14 @@ var appVersion: String? {
     // Bundle.main.infoDictionary["CFBundleVersion"] = 422
     // NSLog("appVersion returns: \(Bundle.main.infoDictionary?["CFBundleName"])")
     return Bundle.main.infoDictionary?["CFBundleName"] as? String
+}
+
+// localhost ports are shared by every app on the device. Keep the self-signed
+// agent build separate from the App Store build so both can remain installed.
+var localWebServerPort: Int {
+    if appVersion == "a-Shell-mini" { return 8334 }
+    if Bundle.main.bundleIdentifier == "com.runzhe.ashellssh" { return 18443 }
+    return 8443
 }
 
 @objcMembers

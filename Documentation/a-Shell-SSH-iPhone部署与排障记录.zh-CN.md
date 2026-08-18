@@ -120,11 +120,22 @@ SSH 客户端仍是命令结果的权威输出端；同一批 stdout/stderr 字�
 
 - PTY 或交互式 shell。
 - 交互式 stdin。
-- SCP、SFTP。
+- SFTP。传统 SCP 已支持，但新版 OpenSSH 客户端需要显式添加 `-O`。
 - TCP 转发。
 - `authorized_keys` 文件或 UI 配置密钥。
 - 多用户。
 - 后台长期运行。
+
+### 传统 SCP 文件传输
+
+服务端会把 SSH session channel 的二进制输入桥接到 `ios_system` stdin，并以真实 EOF 结束输入，因此可复用完整版 a-Shell 内置 OpenSSH `scp` 的服务端模式。新版 OpenSSH 的 `scp` 默认使用 SFTP，而本服务尚未实现 SFTP subsystem，所以当前必须使用 `-O`：
+
+```sh
+scp -O -P 2222 local-file ashell@My-iPhone.local:Documents/
+scp -O -P 2222 ashell@My-iPhone.local:Documents/remote-file ./
+```
+
+SCP 输出可能包含任意二进制字节。SSH 桥接使用 pipe EOF 判断输出结束，不再用控制字符作为内部结束标记，避免文件内容中的 `0x04` 被误判为结束。
 
 ### 为什么不能在一次 SSH exec 中拼接多条命令
 
@@ -416,6 +427,18 @@ WDA 可以读取和操作通用 iOS UI，但对本项目的终端转录目标并
 
 本项目能直接修改 a-Shell 源码，因此在命令入口和输出出口记录数据是更合适的架构。WDA 只有在需要控制其他不可修改的 App、系统设置或读取全局 UI 元素树时才有必要。
 
+### 9. App Store 版与自签版会争用 localhost 端口
+
+不同 Bundle ID 的 App 仍共享设备的 TCP 端口空间。官方版和自签版若都绑定 `127.0.0.1:8443`，后启动的一方会让 Kitura 启动失败；旧代码随后调用 `exit()`，可能导致两份 App 交替闪退。
+
+本项目让 `com.runzhe.ashellssh` 使用独立的 HTTPS 端口 `18443`，并同步修改内部 `wasm.html` URL；官方版继续使用 `8443`。本地服务器启动也改为幂等，并禁止绑定失败时终止整个 App。
+
+### 10. OpenSSL framework 存在不等于 Python `ssl` 可导入
+
+公开的 Python 3.9 下载资源中有与运行时 ABI 匹配的 `pythonA-_ssl.xcframework` 和 `pythonA-_hashlib.xcframework`，但上游 Xcode 工程未嵌入它们，标准库也缺少从 framework binary 加载这两个私有扩展的入口。只复制 `openssl.framework`，或误用链接到另一套 `Python.framework` 的旧框架，仍会得到 `ModuleNotFoundError`/`dlopen` 错误。
+
+修复同时包含两部分：将 `_ssl`/`_hashlib` framework 加入 Embed Frameworks 并执行 CodeSignOnCopy；在 Python 3.9 标准库加入对应的 `ExtensionFileLoader` 引导模块。
+
 ### 如果以后恢复通用 iPhone UI 自动化
 
 推荐按以下层次选择：
@@ -450,7 +473,8 @@ WDA 可以读取和操作通用 iOS UI，但对本项目的终端转录目标并
 
 8. 确认结果包含 `[local] $ pwd` 及其输出。
 9. 执行 `python3 -V`，确认完整版 Python 可用。
-10. 将 App 切到后台后测试一次，确认并记录当前 iOS 版本下的挂起行为，不把后台失败误判成网络或签名故障。
+10. 执行 `python3 -c "import ssl; print(ssl.OPENSSL_VERSION)"`，确认 `_ssl` framework 已嵌入、签名并成功加载。
+11. 将 App 切到后台后测试一次，确认并记录当前 iOS 版本下的挂起行为，不把后台失败误判成网络或签名故障。
 
 ## 后续改进建议
 

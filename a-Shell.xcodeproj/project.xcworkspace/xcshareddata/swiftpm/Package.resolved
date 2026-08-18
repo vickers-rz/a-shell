@@ -1,5 +1,5 @@
 {
-  "originHash" : "3096905f241fa3762c3933259482f478b0c3ddad1ce0d1debeae2f4643872703",
+  "originHash" : "41f30dc714116eb9f83266ae9b3cdb9b0f3faff4f6ef4ed160293d2c7f65c981",
   "pins" : [
     {
       "identity" : "bluesocket",
@@ -71,6 +71,15 @@
       "state" : {
         "revision" : "87e50f483c54e6efd60e885f7f5aa946cee68023",
         "version" : "1.2.1"
+      }
+    },
+    {
+      "identity" : "swift-argument-parser",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/apple/swift-argument-parser",
+      "state" : {
+        "revision" : "6a52f3251125d74daf04fcbd5e6f08a75d074382",
+        "version" : "1.8.2"
       }
     },
     {

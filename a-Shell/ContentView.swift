@@ -182,7 +182,7 @@ struct ContentView: View {
                                     Button(action: {
                                         // reload wams.html at this position in history:
                                         if (appVersion != "a-Shell-mini") {
-                                            webview.webView.load(URLRequest(url: URL(string: "https://localhost:8443/wasm.html")!))
+                                            webview.webView.load(URLRequest(url: URL(string: "https://localhost:\(localWebServerPort)/wasm.html")!))
                                         } else {
                                             NSLog("Loding wasm.html from 8334 (sceneWillEnterForeground)")
                                             webview.webView.load(URLRequest(url: URL(string: "https://localhost:8334/wasm.html")!))

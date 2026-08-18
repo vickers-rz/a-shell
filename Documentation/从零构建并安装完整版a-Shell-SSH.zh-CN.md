@@ -688,7 +688,7 @@ ssh -p 2222 "ashell@${ASHELL_SSH_HOST}" 'echo OK'
 ssh -p 2222 "ashell@${ASHELL_SSH_HOST}" ashell-transcript
 ```
 
-同理，当前不支持直接 `ssh ashell@host` 进入交互式 PTY，也不支持 SCP/SFTP。
+同理，当前不支持直接 `ssh ashell@host` 进入交互式 PTY，也不支持 SFTP。传统 SCP 已支持；由于新版 OpenSSH 的 `scp` 默认改走 SFTP，调用时必须显式添加 `-O`。
 
 ## 14. 常见失败速查
 

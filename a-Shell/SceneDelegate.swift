@@ -3711,8 +3711,8 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
                 // (because it causes a crash otherwise)
                 DispatchQueue.main.async {
                     if (appVersion != "a-Shell-mini") {
-                        NSLog("Loding wasm.html from 8443 (sceneWillEnterForeground)")
-                        self.webView?.load(URLRequest(url: URL(string: "https://localhost:8443/wasm.html")!))
+                        NSLog("Loading wasm.html from \(localWebServerPort) (sceneWillEnterForeground)")
+                        self.webView?.load(URLRequest(url: URL(string: "https://localhost:\(localWebServerPort)/wasm.html")!))
                     } else {
                         NSLog("Loding wasm.html from 8334 (sceneWillEnterForeground)")
                         self.webView?.load(URLRequest(url: URL(string: "https://localhost:8334/wasm.html")!))
