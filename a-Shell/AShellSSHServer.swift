@@ -279,8 +279,8 @@ private final class AShellSSHCommandExecutor {
 
         // Keep the SSH client as the authoritative output stream, while also
         // showing the same bytes in the currently active a-Shell terminal.
-        // SceneDelegate.outputToWebView performs the actual WebKit call on the
-        // main queue and buffers output while the terminal page is not visible.
+        // SceneDelegate.outputToTerminalView performs the actual SwiftTerm call
+        // on the main queue and preserves the terminal's existing buffering.
         if mirror {
             mirrorToActiveTerminal(String(decoding: data, as: UTF8.self))
         }
@@ -298,7 +298,7 @@ private final class AShellSSHCommandExecutor {
     private func mirrorToActiveTerminal(_ string: String) {
         guard !string.isEmpty else { return }
         DispatchQueue.main.async {
-            currentDelegate?.outputToWebView(string: string)
+            currentDelegate?.outputToTerminalView(string: string)
         }
     }
 
