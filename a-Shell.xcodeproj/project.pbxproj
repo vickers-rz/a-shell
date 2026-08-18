@@ -979,8 +979,6 @@
 		6BD9536F2BFFCC6400C2508F /* ExecuteCommandIntentHandler.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6BD9536D2BFFCC6400C2508F /* ExecuteCommandIntentHandler.swift */; };
 		6BD953702BFFCC6400C2508F /* ExecuteCommandIntentHandler.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6BD9536D2BFFCC6400C2508F /* ExecuteCommandIntentHandler.swift */; };
 		89483CE425CC48B2008EF012 /* ios_system.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = 228E13F225C95F2D0065D825 /* ios_system.xcframework */; };
-		A56100000000000000000001 /* pythonA-_ssl.xcframework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = A56000000000000000000001 /* pythonA-_ssl.xcframework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
-		A56100000000000000000002 /* pythonA-_hashlib.xcframework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = A56000000000000000000002 /* pythonA-_hashlib.xcframework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -1370,8 +1368,6 @@
 			dstPath = "";
 			dstSubfolderSpec = 10;
 			files = (
-				A56100000000000000000001 /* pythonA-_ssl.xcframework in Embed Frameworks */,
-				A56100000000000000000002 /* pythonA-_hashlib.xcframework in Embed Frameworks */,
 				228E13FC25C95F4E0065D825 /* ios_system.xcframework in Embed Frameworks */,
 				22781C4D270196AE00E90579 /* luatex.xcframework in Embed Frameworks */,
 				2249368226E0F0750053F014 /* kpsewhich.xcframework in Embed Frameworks */,
@@ -1438,45 +1434,15 @@
 				221FA4362A1C9CE800463D5B /* libspatialindex.xcframework in Embed Frameworks */,
 				224DF74C2B76429B00F13C58 /* ssh_agent.xcframework in Embed Frameworks */,
 				22D144B72E62098800E76E2E /* Python.framework in Embed Frameworks */,
-				22D144B82E62098800E76E2E /* Python-_argon2_cffi_bindings._ffi.framework in Embed Frameworks */,
 				22D144BA2E62098800E76E2E /* Python-_ctypes_test.framework in Embed Frameworks */,
 				22D144BC2E62098800E76E2E /* Python-_testimportmultiple.framework in Embed Frameworks */,
 				22D144BD2E62098800E76E2E /* Python-_testmultiphase.framework in Embed Frameworks */,
-				22D145162E62098800E76E2E /* Python-cryptography.hazmat.bindings._openssl.framework in Embed Frameworks */,
-				22D145172E62098800E76E2E /* Python-cryptography.hazmat.bindings._padding.framework in Embed Frameworks */,
-				22D145262E62098800E76E2E /* Python-matplotlib._c_internal_utils.framework in Embed Frameworks */,
-				22D145272E62098800E76E2E /* Python-matplotlib._image.framework in Embed Frameworks */,
-				22D145282E62098800E76E2E /* Python-matplotlib._path.framework in Embed Frameworks */,
-				22D145292E62098800E76E2E /* Python-matplotlib._qhull.framework in Embed Frameworks */,
-				22D1452B2E62098800E76E2E /* Python-matplotlib._tri.framework in Embed Frameworks */,
-				22D1452C2E62098800E76E2E /* Python-matplotlib._ttconv.framework in Embed Frameworks */,
-				22D1452D2E62098800E76E2E /* Python-matplotlib.ft2font.framework in Embed Frameworks */,
-				22D145332E62098800E76E2E /* Python-pyfftw.pyfftw.framework in Embed Frameworks */,
-				22D1453A2E62098800E76E2E /* Python-regex._regex.framework in Embed Frameworks */,
-				22D1458C2E62098800E76E2E /* Python-wordcloud.query_integral_image.framework in Embed Frameworks */,
 				22D1458D2E62098800E76E2E /* Python-xxlimited.framework in Embed Frameworks */,
 				22D145902E62098800E76E2E /* pythonA.framework in Embed Frameworks */,
-				22D145912E62098800E76E2E /* PythonA_argon2_cffi_bindings._ffi.framework in Embed Frameworks */,
 				22D145932E62098800E76E2E /* PythonA_ctypes_test.framework in Embed Frameworks */,
 				22D145952E62098800E76E2E /* PythonA_testimportmultiple.framework in Embed Frameworks */,
 				22D145962E62098800E76E2E /* PythonA_testmultiphase.framework in Embed Frameworks */,
-				22D145EF2E62098800E76E2E /* PythonAcryptography.hazmat.bindings._openssl.framework in Embed Frameworks */,
-				22D145F02E62098800E76E2E /* PythonAcryptography.hazmat.bindings._padding.framework in Embed Frameworks */,
-				22D145FF2E62098800E76E2E /* PythonAmatplotlib._c_internal_utils.framework in Embed Frameworks */,
-				22D146002E62098800E76E2E /* PythonAmatplotlib._image.framework in Embed Frameworks */,
-				22D146012E62098800E76E2E /* PythonAmatplotlib._path.framework in Embed Frameworks */,
-				22D146022E62098800E76E2E /* PythonAmatplotlib._qhull.framework in Embed Frameworks */,
-				22D146042E62098800E76E2E /* PythonAmatplotlib._tri.framework in Embed Frameworks */,
-				22D146052E62098800E76E2E /* PythonAmatplotlib._ttconv.framework in Embed Frameworks */,
-				22D146062E62098800E76E2E /* PythonAmatplotlib.ft2font.framework in Embed Frameworks */,
-				22D1460C2E62098800E76E2E /* PythonApyfftw.pyfftw.framework in Embed Frameworks */,
-				22D146132E62098800E76E2E /* PythonAregex._regex.framework in Embed Frameworks */,
-				22D146652E62098800E76E2E /* PythonAwordcloud.query_integral_image.framework in Embed Frameworks */,
 				22D146662E62098800E76E2E /* PythonAxxlimited.framework in Embed Frameworks */,
-				2249E13A2E7546E5003F03EE /* PythonA_cffi_backend.framework in Embed Frameworks */,
-				2249E13B2E7546E5003F03EE /* Python-_cffi_backend.framework in Embed Frameworks */,
-				22B0CA662E75DDDD00FDF6FE /* Python-zmq.backend.cffi._cffi.framework in Embed Frameworks */,
-				22B0CA672E75DDDD00FDF6FE /* PythonAzmq.backend.cffi._cffi.framework in Embed Frameworks */,
 			);
 			name = "Embed Frameworks";
 			runOnlyForDeploymentPostprocessing = 0;
@@ -2329,8 +2295,6 @@
 		8916088D2713056800CED1C9 /* a-Shell-Bridging-Header.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "a-Shell-Bridging-Header.h"; sourceTree = "<group>"; };
 		8916088E2713056900CED1C9 /* KBWebViewBase.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = KBWebViewBase.m; sourceTree = "<group>"; };
 		8916088F2713056A00CED1C9 /* KBWebViewBase.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = KBWebViewBase.h; sourceTree = "<group>"; };
-		A56000000000000000000001 /* pythonA-_ssl.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; name = "pythonA-_ssl.xcframework"; path = "cpython/XcFrameworks/pythonA-_ssl.xcframework"; sourceTree = SOURCE_ROOT; };
-		A56000000000000000000002 /* pythonA-_hashlib.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; name = "pythonA-_hashlib.xcframework"; path = "cpython/XcFrameworks/pythonA-_hashlib.xcframework"; sourceTree = SOURCE_ROOT; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */

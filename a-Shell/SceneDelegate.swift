@@ -22,7 +22,9 @@ var inputFileURLBackup: URL?
 
 let factoryFontSize = Float(13)
 let factoryFontName = "Menlo"
-let factoryCursorShape = "underline"
+// A thin, steady underline is easy to lose on a phone-sized terminal.  Keep
+// the insertion point obvious for touch-first use and long-running agent jobs.
+let factoryCursorShape = "blinking-block"
 let factoryFontLigature = "contextual" // normal has a bug, so contextual by default
 var directoriesUsed: [String:Int] = [:]
 

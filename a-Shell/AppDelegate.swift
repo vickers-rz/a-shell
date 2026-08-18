@@ -413,9 +413,9 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         if (FileManager().fileExists(atPath: libraryURL.path + "/lib/python3.9/site-packages/")) {
             cleanupQueue.async{
                 ios_switchSession("filesCleanup")
-                // Move all site-packages to $HOME/Library/lib/python3.11/site-packages/
+                // Move user-installed packages directly to the current Python user base.
                 executeCommandAndWait(command: "mkdir -p " + libraryURL.path + "/lib/python3.13/site-packages/")
-                executeCommandAndWait(command: "mv " + libraryURL.path + "/lib/python3.9/site-packages/* " + libraryURL.path + "/lib/python3.11/site-packages/")
+                executeCommandAndWait(command: "mv " + libraryURL.path + "/lib/python3.9/site-packages/* " + libraryURL.path + "/lib/python3.13/site-packages/")
                 // Erase the directory
                 executeCommandAndWait(command: "rm -rf " + libraryURL.path + "/lib/python3.9/")
             }
@@ -424,7 +424,7 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         if (FileManager().fileExists(atPath: libraryURL.path + "/lib/python3.11/site-packages/")) {
             cleanupQueue.async{
                 ios_switchSession("filesCleanup")
-                // Move all site-packages to $HOME/Library/lib/python3.11/site-packages/
+                // Move user-installed packages from the previous 3.11 runtime.
                 executeCommandAndWait(command: "mkdir -p " + libraryURL.path + "/lib/python3.13/site-packages/")
                 executeCommandAndWait(command: "mv " + libraryURL.path + "/lib/python3.11/site-packages/* " + libraryURL.path + "/lib/python3.13/site-packages/")
                 // Erase the directory
