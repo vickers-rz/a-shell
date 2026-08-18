@@ -2,8 +2,9 @@
 //  AShellSSHServer.swift
 //  a-Shell
 //
-//  Experimental SSH server bridge for the local a-Shell execution runtime.
-//  MVP scope: public-key authentication + SSH exec requests.
+//  SSH server bridge for the local a-Shell execution runtime.
+//  Supports public-key authentication, exec/SCP, and loopback-only remote
+//  TCP forwarding.
 //
 
 import Foundation
@@ -18,6 +19,10 @@ private enum AShellSSHServerError: Error {
     case unsupportedChannelType
     case duplicateExecRequest
     case unableToCreatePipe
+    case invalidForwardingData
+    case remoteForwardingRequiresLoopback
+    case remoteForwardAlreadyExists
+    case remoteForwardNotFound
 }
 
 final class AShellSSHTranscript {
@@ -92,6 +97,255 @@ private final class AShellSSHErrorHandler: ChannelInboundHandler {
     func errorCaught(context: ChannelHandlerContext, error: Error) {
         NSLog("a-Shell SSH pipeline error: \(error)")
         context.close(promise: nil)
+    }
+}
+
+/// Converts the SSH channel payload wrapper to plain ByteBuffer values so a
+/// forwarded SSH channel can be joined to a TCP channel.
+private final class AShellSSHForwardingCodec: ChannelDuplexHandler, Sendable {
+    typealias InboundIn = SSHChannelData
+    typealias InboundOut = ByteBuffer
+    typealias OutboundIn = ByteBuffer
+    typealias OutboundOut = SSHChannelData
+
+    func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+        let channelData = unwrapInboundIn(data)
+        guard channelData.type == .channel,
+              case .byteBuffer(let buffer) = channelData.data else {
+            context.fireErrorCaught(AShellSSHServerError.invalidForwardingData)
+            return
+        }
+        context.fireChannelRead(wrapInboundOut(buffer))
+    }
+
+    func write(
+        context: ChannelHandlerContext,
+        data: NIOAny,
+        promise: EventLoopPromise<Void>?
+    ) {
+        let buffer = unwrapOutboundIn(data)
+        context.write(
+            wrapOutboundOut(SSHChannelData(type: .channel, data: .byteBuffer(buffer))),
+            promise: promise
+        )
+    }
+}
+
+/// A matched pair of these handlers joins two NIO channels while preserving
+/// backpressure and TCP half-closure in both directions.
+private final class AShellSSHForwardingGlueHandler: ChannelDuplexHandler {
+    typealias InboundIn = NIOAny
+    typealias OutboundIn = NIOAny
+    typealias OutboundOut = NIOAny
+
+    private var partner: AShellSSHForwardingGlueHandler?
+    private var context: ChannelHandlerContext?
+    private var pendingRead = false
+
+    private init() {}
+
+    static func matchedPair() -> (
+        AShellSSHForwardingGlueHandler,
+        AShellSSHForwardingGlueHandler
+    ) {
+        let first = AShellSSHForwardingGlueHandler()
+        let second = AShellSSHForwardingGlueHandler()
+        first.partner = second
+        second.partner = first
+        return (first, second)
+    }
+
+    func handlerAdded(context: ChannelHandlerContext) {
+        self.context = context
+        if context.channel.isWritable {
+            partner?.partnerBecameWritable()
+        }
+    }
+
+    func handlerRemoved(context: ChannelHandlerContext) {
+        self.context = nil
+        self.partner = nil
+    }
+
+    func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+        partner?.context?.write(data, promise: nil)
+    }
+
+    func channelReadComplete(context: ChannelHandlerContext) {
+        partner?.context?.flush()
+    }
+
+    func channelInactive(context: ChannelHandlerContext) {
+        partner?.context?.close(promise: nil)
+        context.fireChannelInactive()
+    }
+
+    func userInboundEventTriggered(context: ChannelHandlerContext, event: Any) {
+        if let channelEvent = event as? ChannelEvent, channelEvent == .inputClosed {
+            partner?.context?.close(mode: .output, promise: nil)
+        } else {
+            context.fireUserInboundEventTriggered(event)
+        }
+    }
+
+    func errorCaught(context: ChannelHandlerContext, error: Error) {
+        partner?.context?.close(promise: nil)
+        context.close(promise: nil)
+    }
+
+    func channelWritabilityChanged(context: ChannelHandlerContext) {
+        if context.channel.isWritable {
+            partner?.partnerBecameWritable()
+        }
+        context.fireChannelWritabilityChanged()
+    }
+
+    func read(context: ChannelHandlerContext) {
+        if partner?.context?.channel.isWritable == true {
+            context.read()
+        } else {
+            pendingRead = true
+        }
+    }
+
+    private func partnerBecameWritable() {
+        guard pendingRead else { return }
+        pendingRead = false
+        context?.read()
+    }
+}
+
+/// Handles OpenSSH tcpip-forward requests. For safety, an SSH client may only
+/// create listeners on the iPhone loopback interface. This is sufficient for
+/// `ssh -R 127.0.0.1:PORT:HOST:PORT` without exposing a relay on Wi-Fi.
+private final class AShellSSHRemoteForwardingDelegate: GlobalRequestDelegate {
+    private struct ForwardKey: Hashable {
+        let host: String
+        let port: Int
+    }
+
+    private var listeners: [ForwardKey: Channel] = [:]
+
+    func tcpForwardingRequest(
+        _ request: GlobalRequest.TCPForwardingRequest,
+        handler: NIOSSHHandler,
+        promise: EventLoopPromise<GlobalRequest.TCPForwardingResponse>
+    ) {
+        switch request {
+        case .listen(let requestedHost, let requestedPort):
+            guard let host = Self.loopbackHost(for: requestedHost) else {
+                promise.fail(AShellSSHServerError.remoteForwardingRequiresLoopback)
+                return
+            }
+            let requestedKey = ForwardKey(host: host, port: requestedPort)
+            guard requestedPort == 0 || listeners[requestedKey] == nil else {
+                promise.fail(AShellSSHServerError.remoteForwardAlreadyExists)
+                return
+            }
+
+            beginListening(
+                host: host,
+                port: requestedPort,
+                handler: handler,
+                eventLoop: promise.futureResult.eventLoop
+            ).flatMapThrowing { channel in
+                guard let boundPort = channel.localAddress?.port else {
+                    channel.close(promise: nil)
+                    throw AShellSSHServerError.remoteForwardNotFound
+                }
+                self.listeners[ForwardKey(host: host, port: boundPort)] = channel
+                NSLog("a-Shell SSH remote forward listening on \(host):\(boundPort)")
+                return GlobalRequest.TCPForwardingResponse(
+                    boundPort: requestedPort == 0 ? boundPort : nil
+                )
+            }.cascade(to: promise)
+
+        case .cancel(let requestedHost, let port):
+            guard let host = Self.loopbackHost(for: requestedHost),
+                  let channel = listeners.removeValue(forKey: ForwardKey(host: host, port: port))
+            else {
+                promise.fail(AShellSSHServerError.remoteForwardNotFound)
+                return
+            }
+            channel.close().map {
+                NSLog("a-Shell SSH remote forward stopped on \(host):\(port)")
+                return GlobalRequest.TCPForwardingResponse(boundPort: nil)
+            }.cascade(to: promise)
+        }
+    }
+
+    deinit {
+        for channel in listeners.values {
+            channel.close(promise: nil)
+        }
+    }
+
+    private func beginListening(
+        host: String,
+        port: Int,
+        handler: NIOSSHHandler,
+        eventLoop: EventLoop
+    ) -> EventLoopFuture<Channel> {
+        ServerBootstrap(group: eventLoop)
+            .serverChannelOption(
+                ChannelOptions.socket(SocketOptionLevel(SOL_SOCKET), SO_REUSEADDR),
+                value: 1
+            )
+            .childChannelOption(ChannelOptions.allowRemoteHalfClosure, value: true)
+            .childChannelInitializer { [weak handler] tcpChannel in
+                guard let handler else {
+                    return tcpChannel.eventLoop.makeFailedFuture(ChannelError.ioOnClosedChannel)
+                }
+
+                let (tcpGlue, sshGlue) = AShellSSHForwardingGlueHandler.matchedPair()
+                let originator = tcpChannel.remoteAddress
+                    ?? (try? SocketAddress(ipAddress: "127.0.0.1", port: 0))
+                guard let originator else {
+                    return tcpChannel.eventLoop.makeFailedFuture(
+                        AShellSSHServerError.remoteForwardNotFound
+                    )
+                }
+
+                let sshChannelPromise = tcpChannel.eventLoop.makePromise(of: Channel.self)
+                handler.createChannel(
+                    sshChannelPromise,
+                    channelType: .forwardedTCPIP(
+                        .init(
+                            listeningHost: host,
+                            listeningPort: tcpChannel.localAddress?.port ?? port,
+                            originatorAddress: originator
+                        )
+                    )
+                ) { sshChannel, _ in
+                    sshChannel.eventLoop.makeCompletedFuture {
+                        try sshChannel.pipeline.syncOperations.addHandlers([
+                            AShellSSHForwardingCodec(),
+                            sshGlue,
+                        ])
+                    }.flatMap {
+                        sshChannel.setOption(ChannelOptions.allowRemoteHalfClosure, value: true)
+                    }
+                }
+
+                sshChannelPromise.futureResult.whenFailure { _ in
+                    tcpChannel.close(promise: nil)
+                }
+                return tcpChannel.eventLoop.makeCompletedFuture {
+                    try tcpChannel.pipeline.syncOperations.addHandler(tcpGlue)
+                }
+            }
+            .bind(host: host, port: port)
+    }
+
+    private static func loopbackHost(for requestedHost: String) -> String? {
+        switch requestedHost.lowercased() {
+        case "", "localhost", "127.0.0.1":
+            return "127.0.0.1"
+        case "::1":
+            return "::1"
+        default:
+            return nil
+        }
     }
 }
 
@@ -392,7 +646,8 @@ final class AShellSSHServer {
                                     role: .server(
                                         .init(
                                             hostKeys: [hostKey],
-                                            userAuthDelegate: authenticationDelegate
+                                            userAuthDelegate: authenticationDelegate,
+                                            globalRequestDelegate: AShellSSHRemoteForwardingDelegate()
                                         )
                                     ),
                                     allocator: channel.allocator,
