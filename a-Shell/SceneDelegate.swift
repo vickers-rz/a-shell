@@ -1356,6 +1356,10 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
     }
 
     func executeWebAssembly(arguments: [String]?) -> Int32 {
+#if ASHELL_NO_OPTIONAL_WASM
+        fputs("wasm: JIT WebAssembly is unavailable in this build\n", thread_stderr)
+        return -1
+#else
         guard (arguments != nil) else { return -1 }
         guard (arguments!.count >= 2) else { return -1 } // There must be at least one command
         let commandNumber = Int(webAssemblyCommandOrder() - 1)
@@ -1384,7 +1388,9 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
         let fileName = command.hasPrefix("/") ? command : currentDirectory + "/" + command
         guard let buffer = NSData(contentsOf: URL(fileURLWithPath: fileName)) else {
             fputs("wasm: file \(command) not found\n", thread_stderr)
+#if !ASHELL_NO_OPTIONAL_WASM
             finishedPreparingWebAssemblyCommand();
+#endif
             return -1
         }
         var environmentAsJSDictionary = "{"
@@ -1434,7 +1440,9 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
         }
         // This is the key issue for pipes in dash: make sure the resultStack and commandStack are in sync
         // Also need to test (again) that this works in a-Shell shell.
+#if !ASHELL_NO_OPTIONAL_WASM
         finishedPreparingWebAssemblyCommand();
+#endif
         // Don't start the command, don't return from the command.
         webAssemblyCommand.webAssemblyGroup?.enter()
         webAssemblyCommand.webAssemblyGroup?.wait()
@@ -1446,6 +1454,7 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
         // if resultStack[commandNumber] does not exist, something went wrong.
         // Don't crash, but raise the issue.
         return (resultStack[commandNumber] ?? -1)
+#endif
     }
     
     func endWebAssemblyCommand(error: Int32, message: String) {
@@ -2352,6 +2361,9 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
     
     func executeCommand(command: String) {
         NSLog("executeCommand: \(command) sceneIdentifier: \(persistentIdentifier)")
+#if ASHELL_SSH_SERVER
+        AShellSSHTranscript.shared.append("\n[local] $ \(command)\n")
+#endif
         // There are 2 commands that are called directly, before going to ios_system(), because they need to.
         // We still allow them to be aliased.
         // We can't call exit through ios_system because it creates a new session
@@ -4684,6 +4696,9 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
     }
     
     func outputToWebView(string: String) {
+#if ASHELL_SSH_SERVER
+        AShellSSHTranscript.shared.append(string.replacingOccurrences(of: endOfTransmission, with: ""))
+#endif
         guard (webView != nil) else { return }
         if (webView?.url?.path == Bundle.main.resourcePath! + "/hterm.html") {
             // Sanitize the output string to it can be sent to javascript:

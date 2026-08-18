@@ -2,6 +2,8 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>AShellSSHAuthorizedKey</key>
+	<string>$(ASHELL_SSH_AUTHORIZED_KEY)</string>
 	<key>CFBundleDevelopmentRegion</key>
 	<string>$(DEVELOPMENT_LANGUAGE)</string>
 	<key>CFBundleDisplayName</key>
@@ -121,8 +123,14 @@
 	</dict>
 	<key>NSCameraUsageDescription</key>
 	<string>a-Shell mini would like to access your camera</string>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_ssh._tcp</string>
+	</array>
 	<key>NSContactsUsageDescription</key>
 	<string>a-Shell mini would like to access your contacts</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Allow SSH connections to a-Shell from devices on your local network.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>a-Shell mini would like to access to your photo library to upload images</string>
 	<key>NSPhotoLibraryUsageDescription</key>

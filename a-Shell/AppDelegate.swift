@@ -260,8 +260,13 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         setenv("COLORTERM", "truecolor", 1) // tell programs that we can display 16-bit colors (required by Python package rich).
         setenv("SSL_CERT_FILE", Bundle.main.resourcePath! +  "/cacert.pem", 1); // SLL cacert.pem in $APPDIR/cacert.pem
         setenv("MAGIC", Bundle.main.resourcePath! +  "/usr/share/magic.mgc", 1); // magic file for file command
-        setenv("SHORTCUTS", FileManager().containerURL(forSecurityApplicationGroupIdentifier:"group.AsheKube.a-Shell")?.path, 1) // directory used by shortcuts
-        setenv("GROUP", FileManager().containerURL(forSecurityApplicationGroupIdentifier:"group.AsheKube.a-Shell")?.path, 1) // directory used by shortcuts
+        // Personal Team builds may not have access to the upstream App Group.
+        // Never pass a nil optional through to C's setenv(), which dereferences it.
+        let sharedContainerPath = FileManager().containerURL(
+            forSecurityApplicationGroupIdentifier: "group.AsheKube.a-Shell"
+        )?.path ?? libraryURL.path
+        setenv("SHORTCUTS", sharedContainerPath, 1) // directory used by shortcuts
+        setenv("GROUP", sharedContainerPath, 1) // directory used by shortcuts
         setenv("MANPATH", Bundle.main.resourcePath! +  "/man:" + libraryURL.path + "/man", 1)
         setenv("PAGER", "less", 1) // send control sequences directly to terminal
         setenv("MAGICK_HOME", Bundle.main.resourcePath! +  "/ImageMagick-7", 1)
@@ -464,6 +469,12 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         catch {
             // print("Setting category to AVAudioSessionCategoryPlayback failed.")
         }
+#if ASHELL_SSH_SERVER
+        // Experimental local SSH endpoint for this development fork.
+        // The server is intentionally started only after a-Shell has initialized
+        // its environment and working directory.
+        AShellSSHServer.shared.start()
+#endif
         return true
     }
 

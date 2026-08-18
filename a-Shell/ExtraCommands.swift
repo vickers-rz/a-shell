@@ -80,7 +80,9 @@ public func isForeground(argc: Int32, argv: UnsafeMutablePointer<UnsafeMutablePo
 public func wasm(argc: Int32, argv: UnsafeMutablePointer<UnsafeMutablePointer<Int8>?>?) -> Int32 {
     if (runningInExtension) {
         fputs("JIT webAssembly is not available \"In Extension\". Try \"wasm3\".\n", thread_stderr)
+#if !ASHELL_NO_OPTIONAL_WASM
         finishedPreparingWebAssemblyCommand();
+#endif
         return -1
     } else {
         let args = convertCArguments(argc: argc, argv: argv)
@@ -2103,5 +2105,4 @@ public func executeCommandAndWait(command: String) {
     ios_waitpid(pid)
     ios_releaseThreadId(pid)
 }
-
 

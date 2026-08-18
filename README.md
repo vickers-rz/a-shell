@@ -8,6 +8,17 @@
 
 The goal in this project is to provide a simple Unix-like terminal on iOS. It uses [ios_system](https://github.com/holzschu/ios_system/) for command interpretation, and includes all commands from the [ios_system](https://github.com/holzschu/ios_system/) ecosystem (nslookup, whois, python3, lua, pdflatex, lualatex...) 
 
+## Experimental SSH fork documentation
+
+This fork adds an experimental public-key-only SSH exec endpoint and an
+in-memory terminal transcript bridge. Start with the Chinese
+[from-zero build and installation guide](Documentation/从零构建并安装完整版a-Shell-SSH.zh-CN.md),
+then consult the [implementation and troubleshooting record](Documentation/a-Shell-SSH-iPhone部署与排障记录.zh-CN.md).
+
+Personal signing identities, device identifiers, bundle identifiers, and SSH
+public keys are intentionally not stored in the repository. The authorized
+SSH public key is injected with the `ASHELL_SSH_AUTHORIZED_KEY` build setting.
+
 The project uses iPadOS 13 ability to create and manage multiple windows. Each window has its own context, appearance, command history and current directory. `newWindow` opens a new window, `exit` closes the current window. 
 
 For help, type `help` in the command line. `help -l` lists all the available commands. `help -l | grep command` will tell you if your favorite command is already installed.

@@ -30,6 +30,8 @@ xcuserdata/
 *.moved-aside
 *.xccheckout
 *.xcscmblueprint
+.DS_Store
+pythonInstall.tar.gz
 
 ## Obj-C/Swift specific
 *.hmap
